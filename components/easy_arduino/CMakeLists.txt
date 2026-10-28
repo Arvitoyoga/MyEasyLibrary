@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "src/easy_arduino_digital.c"
+        "src/easy_arduino_interrupt.c"
+        "src/easy_arduino_analog.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    PRIV_REQUIRES
+        esp_driver_gpio
+        esp_driver_ledc
+        esp_adc
+        esp_timer
+        esp_rom
+        esp_hw_support
+        freertos
+        log
+        soc
+)
