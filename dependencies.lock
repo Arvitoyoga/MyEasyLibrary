@@ -6,5 +6,5 @@ dependencies:
 direct_dependencies:
 - idf
 manifest_hash: c21c0dbd09a6e93dfcb5e6453d5c9987634d9886b6cf61eba5fa3a9efc259bd1
-target: esp32
+target: esp32s2
 version: 3.0.0
