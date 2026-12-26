@@ -1,3 +1,3 @@
 idf_component_register(SRCS "main.c"
                     INCLUDE_DIRS "."
-                    REQUIRES button easy_arduino lora oled_i2c wifi )
+                    REQUIRES button easy_arduino gc9a01 lora oled_i2c ota wifi )

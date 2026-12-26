@@ -358,6 +358,9 @@ esp_err_t wifi_get_hostname(char *buf, size_t buf_len);
 /** Atur mode hemat daya Wi-Fi (WIFI_PS_NONE, WIFI_PS_MIN_MODEM, WIFI_PS_MAX_MODEM). */
 esp_err_t wifi_set_power_save(wifi_ps_type_t mode);
 
+/** Atur lebar kanal Wi-Fi (WIFI_BW20 atau WIFI_BW40) untuk STA/AP. */
+esp_err_t wifi_set_bandwidth(wifi_interface_t iface, wifi_bandwidth_t bw);
+
 /** Atur daya pancar maksimum dalam dBm (rentang umum 2..20 dBm). */
 esp_err_t wifi_set_tx_power(int8_t power_dbm);
 

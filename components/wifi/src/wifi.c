@@ -68,6 +68,13 @@ static void *s_user_cb_data = NULL;
 static wifi_scan_done_cb_t s_scan_cb = NULL;
 static void *s_scan_cb_data = NULL;
 
+/* Pengaturan RF opsional (diterapkan saat Wi-Fi start) */
+static int8_t s_target_tx_power_dbm = 0;
+static bool s_has_sta_bw = false;
+static wifi_bandwidth_t s_sta_bw = WIFI_BW20;
+static bool s_has_ap_bw = false;
+static wifi_bandwidth_t s_ap_bw = WIFI_BW20;
+
 /* ------------------------------------------------------------------------ */
 /*  Helper internal                                                         */
 /* ------------------------------------------------------------------------ */
@@ -110,7 +117,7 @@ static esp_err_t ensure_nvs_init(void)
     return err;
 }
 
-static esp_err_t apply_wifi_mode(bool want_sta, bool want_ap)
+static esp_err_t ensure_wifi_mode(bool want_sta, bool want_ap)
 {
     wifi_mode_t target_mode = WIFI_MODE_NULL;
     if (want_sta && want_ap) {
@@ -132,21 +139,40 @@ static esp_err_t apply_wifi_mode(bool want_sta, bool want_ap)
     }
 
     wifi_mode_t cur_mode = WIFI_MODE_NULL;
-    if (s_wifi_started) {
-        esp_wifi_get_mode(&cur_mode);
-    }
-
+    esp_wifi_get_mode(&cur_mode);
     if (cur_mode != target_mode) {
         ESP_RETURN_ON_ERROR(esp_wifi_set_mode(target_mode), TAG, "gagal set mode Wi-Fi");
     }
 
+    s_sta_active = want_sta;
+    s_ap_active = want_ap;
+    return ESP_OK;
+}
+
+static esp_err_t ensure_wifi_started(void)
+{
     if (!s_wifi_started) {
         ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "gagal start Wi-Fi");
         s_wifi_started = true;
     }
+    if (s_target_tx_power_dbm >= 2) {
+        esp_wifi_set_max_tx_power((int8_t)(s_target_tx_power_dbm * 4));
+    }
+    if (s_has_sta_bw && s_sta_active) {
+        esp_wifi_set_bandwidth(WIFI_IF_STA, s_sta_bw);
+    }
+    if (s_has_ap_bw && s_ap_active) {
+        esp_wifi_set_bandwidth(WIFI_IF_AP, s_ap_bw);
+    }
+    return ESP_OK;
+}
 
-    s_sta_active = want_sta;
-    s_ap_active = want_ap;
+static esp_err_t apply_wifi_mode(bool want_sta, bool want_ap)
+{
+    ESP_RETURN_ON_ERROR(ensure_wifi_mode(want_sta, want_ap), TAG, "gagal set mode");
+    if (want_sta || want_ap) {
+        return ensure_wifi_started();
+    }
     return ESP_OK;
 }
 
@@ -552,13 +578,16 @@ esp_err_t wifi_connect_config(const wifi_sta_cfg_t *cfg)
     esp_err_t err = configure_sta_ip(&cfg->static_ip);
     if (err == ESP_OK) {
         bool was_started = s_wifi_started;
-        err = apply_wifi_mode(true, s_ap_active);
+        err = ensure_wifi_mode(true, s_ap_active);
         if (err == ESP_OK) {
             err = esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
         }
-        /* Jika Wi-Fi sudah jalan sebelumnya, STA_START tidak terpicu lagi */
-        if (err == ESP_OK && was_started) {
-            err = esp_wifi_connect();
+        if (err == ESP_OK) {
+            if (!was_started) {
+                err = ensure_wifi_started(); /* memicu STA_START -> connect */
+            } else {
+                err = esp_wifi_connect();
+            }
         }
     }
 
@@ -589,6 +618,7 @@ esp_err_t wifi_disconnect(void)
     if (s_wifi_started && s_sta_active) {
         err = esp_wifi_disconnect();
     }
+    s_sta_active = false;
     s_state = WIFI_STATE_DISCONNECTED;
     xEventGroupClearBits(s_evt_group, WIFI_CONNECTED_BIT);
     xSemaphoreGive(s_mutex);
@@ -664,10 +694,13 @@ esp_err_t wifi_start_ap_config(const wifi_ap_cfg_t *cfg)
 
     esp_err_t err = configure_ap_ip(cfg);
     if (err == ESP_OK) {
-        err = apply_wifi_mode(s_sta_active, true);
+        err = ensure_wifi_mode(s_sta_active, true);
     }
     if (err == ESP_OK) {
         err = esp_wifi_set_config(WIFI_IF_AP, &wifi_cfg);
+    }
+    if (err == ESP_OK) {
+        err = ensure_wifi_started();
     }
 
     xSemaphoreGive(s_mutex);
@@ -1009,6 +1042,26 @@ esp_err_t wifi_set_power_save(wifi_ps_type_t mode)
     return esp_wifi_set_ps(mode);
 }
 
+esp_err_t wifi_set_bandwidth(wifi_interface_t iface, wifi_bandwidth_t bw)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (iface == WIFI_IF_STA) {
+        s_has_sta_bw = true;
+        s_sta_bw = bw;
+    } else if (iface == WIFI_IF_AP) {
+        s_has_ap_bw = true;
+        s_ap_bw = bw;
+    } else {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_wifi_started) {
+        return esp_wifi_set_bandwidth(iface, bw);
+    }
+    return ESP_OK;
+}
+
 esp_err_t wifi_set_tx_power(int8_t power_dbm)
 {
     if (!s_initialized) {
@@ -1017,8 +1070,12 @@ esp_err_t wifi_set_tx_power(int8_t power_dbm)
     if (power_dbm < 2 || power_dbm > 20) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* API ESP-IDF menggunakan satuan 0.25 dBm */
-    return esp_wifi_set_max_tx_power((int8_t)(power_dbm * 4));
+    s_target_tx_power_dbm = power_dbm;
+    if (s_wifi_started) {
+        /* API ESP-IDF menggunakan satuan 0.25 dBm */
+        return esp_wifi_set_max_tx_power((int8_t)(power_dbm * 4));
+    }
+    return ESP_OK;
 }
 
 esp_err_t wifi_get_tx_power(int8_t *power_dbm)

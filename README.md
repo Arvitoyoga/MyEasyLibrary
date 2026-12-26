@@ -17,8 +17,10 @@ Koleksi komponen/library **C murni** untuk **ESP-IDF** yang dirancang agar ringk
 | :--- | :--- | :--- | :--- |
 | **button** | `button.h` | Deteksi ketukan (*tap count*) dan tekan tahan (*hold*) berbasis GPIO dengan debounce, banyak listener per pin, serta callback di task internal. | [README](components/button/README.md) |
 | **easy_arduino** | `easy_arduino.h` | API ala Arduino (`pinMode`, `digitalWrite`, `analogRead`, `analogWrite`, `tone`, `attachInterrupt`, `millis`, `delay`, dll.) murni di atas ESP-IDF. | [README](components/easy_arduino/README.md) |
+| **gc9a01** | `gc9a01.h` | Driver TFT bulat IPS 240×240 GC9A01 via SPI DMA: grafis 2D, `draw_arc`/`draw_needle`, font 5×7, serta foto & animasi dari LittleFS. | [README](components/gc9a01/README.md) |
 | **lora** | `lora.h` | Driver LoRa SX1276/77/78/79 (termasuk modul Ra-02) via SPI: TX/RX blocking & background callback, RSSI/SNR, CAD, dan parameter radio runtime. | [README](components/lora/README.md) |
 | **oled_i2c** | `oled_i2c.h` | Driver layar OLED SSD1306 128×64 berbasis I2C (`driver/i2c_master.h`) dengan font 5×7 built-in, `oled_printf()`, dan gambar bitmap 1-bit. | [README](components/oled_i2c/README.md) |
+| **ota** | `ota.h` | Update firmware Over-The-Air (Pull HTTP/HTTPS & Push Web/curl) lengkap dengan responder domain lokal `.local` (mDNS). | [README](components/ota/README.md) |
 | **wifi** | `wifi.h` | Library Wi-Fi lengkap: STA, SoftAP, AP+STA, scan blocking/async, IP statis, penyimpanan kredensial NVS, manajemen daya, dan event callback. | [README](components/wifi/README.md) |
 
 ---
@@ -35,8 +37,10 @@ MyEasyLibrary/
 └── components/
     ├── button/             # Library pembaca tombol (tap & hold)
     ├── easy_arduino/       # API ala Arduino untuk ESP-IDF
+    ├── gc9a01/             # Driver TFT bulat 240x240 GC9A01 (SPI DMA)
     ├── lora/               # Library LoRa SX127x (SPI)
     ├── oled_i2c/           # Driver OLED SSD1306 (I2C)
+    ├── ota/                # Library OTA & domain lokal (.local)
     └── wifi/               # Library Wi-Fi lengkap (STA / SoftAP / Scan / NVS)
 ```
 
@@ -63,7 +67,7 @@ Lalu daftarkan komponen yang dipakai pada `main/CMakeLists.txt`:
 idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
-    REQUIRES button easy_arduino lora oled_i2c wifi
+    REQUIRES button easy_arduino gc9a01 lora oled_i2c ota wifi
 )
 ```
 
