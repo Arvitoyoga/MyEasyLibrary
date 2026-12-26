@@ -84,3 +84,4 @@ ESP_ERROR_CHECK(ota_pull("http://192.168.1.10:8000/MyEasyLibrary.bin", &cfg));
 | `ota_start_domain()` / `ota_stop_domain()` | Aktifkan/matikan domain lokal `<hostname>.local` (mDNS) |
 | `ota_mark_valid()` / `ota_rollback()` | Validasi firmware baru atau rollback ke partisi sebelumnya |
 | `ota_get_running_info()` | Baca nama project, versi, tanggal build, dan partisi aktif |
+| `ota_enable_web_serial()` | Aktifkan/matikan Serial Monitor via Wi-Fi di UI Web (`/logs`) |

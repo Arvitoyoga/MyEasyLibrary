@@ -151,6 +151,12 @@ esp_err_t ota_rollback(void);
 /** Ambil informasi firmware dan partisi yang sedang aktif. */
 esp_err_t ota_get_running_info(ota_app_info_t *info);
 
+/**
+ * @brief Aktifkan/nonaktifkan Serial Monitor via Wi-Fi pada halaman web OTA.
+ * Log ESP_LOGx tetap tampil di USB/UART dan ikut dikirim ke Web UI (/logs).
+ */
+esp_err_t ota_enable_web_serial(bool enable);
+
 #ifdef __cplusplus
 }
 #endif

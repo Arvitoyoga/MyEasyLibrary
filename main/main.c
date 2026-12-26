@@ -61,7 +61,8 @@ void ota(void *pvParameters)
         ESP_ERROR_CHECK(wifi_start_ap("ESP32-OTA", "12345678"));
     }
 
-    /* 2. Jalankan OTA Server + Domain lokal (http://esp32.local) */
+    /* 2. Jalankan OTA Server + Domain lokal + Web Serial Monitor */
+    ota_enable_web_serial(false);
     ota_server_cfg_t ota_cfg = OTA_SERVER_CONFIG_DEFAULT(ESP_DOMAIN);
     ota_cfg.event_cb = on_ota_event;
 
@@ -86,8 +87,10 @@ void blink(void *pvParameters)
 
     while (1) {
         digitalWrite(15, HIGH);
+        ESP_LOGI(TAG, "LED ON");
         vTaskDelay(pdMS_TO_TICKS(500));
         digitalWrite(15, LOW);
+        ESP_LOGI(TAG, "LED OFF");
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }

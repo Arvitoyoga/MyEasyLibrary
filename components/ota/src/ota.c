@@ -19,6 +19,7 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -28,6 +29,7 @@ static const char *TAG = "ota";
 #define MDNS_MULTICAST_ADDR  "224.0.0.251"
 #define MDNS_PORT            5353
 #define OTA_CHUNK_SIZE       4096
+#define WEB_LOG_BUF_SIZE     4096
 
 /* ------------------------------------------------------------------------ */
 /*  State mDNS (.local)                                                     */
@@ -37,6 +39,16 @@ static volatile bool s_mdns_running = false;
 static TaskHandle_t s_mdns_task = NULL;
 static int s_mdns_sock = -1;
 static char s_mdns_host[32] = {0};
+
+/* ------------------------------------------------------------------------ */
+/*  State Web Serial Monitor                                                */
+/* ------------------------------------------------------------------------ */
+
+static bool s_web_serial_enabled = false;
+static vprintf_like_t s_orig_vprintf = NULL;
+static char *s_log_buf = NULL;
+static uint32_t s_log_seq = 0;
+static portMUX_TYPE s_log_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* ------------------------------------------------------------------------ */
 /*  Struct server context                                                   */
@@ -496,6 +508,14 @@ static const char s_index_html[] =
     "background:linear-gradient(90deg,#22d3ee,#818cf8,#f472b6,#34d399)}"
     ".st{margin-top:12px;font-size:13px;text-align:center;min-height:20px;font-weight:600}"
     ".ok{color:#34d399}.err{color:#fb7185}.ing{color:#38bdf8}"
+    ".term-box{margin-top:18px;border-top:1px solid rgba(255,255,255,.12);padding-top:16px;display:none}"
+    ".term-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}"
+    ".term-hdr span{font-size:12px;font-weight:700;color:#38bdf8;text-transform:uppercase}"
+    ".tbtn{background:rgba(255,255,255,.08);color:#cbd5e1;border:1px solid rgba(255,255,255,.14);"
+    "border-radius:6px;padding:3px 9px;font-size:11px;cursor:pointer;margin-left:6px}"
+    ".term{background:#020617;border:1px solid rgba(56,189,248,.25);border-radius:10px;"
+    "padding:10px;height:180px;overflow-y:auto;font-family:ui-monospace,monospace;"
+    "font-size:11.5px;line-height:1.45;color:#a7f3d0;white-space:pre-wrap;word-break:break-word}"
     "</style></head><body><div class='card'>"
     "<div class='hdr'><div class='title'>ESP32 OTA Update</div>"
     "<span class='badge' id='dom'>ONLINE</span></div>"
@@ -511,14 +531,24 @@ static const char s_index_html[] =
     "<div class='fname' id='fn'>Belum ada file dipilih</div></label>"
     "<button class='btn' id='btn' onclick='up()' disabled>Upload &amp; Flash Firmware</button>"
     "<div class='bar-wrap' id='bw'><div class='bar' id='bar'></div></div>"
-    "<div class='st' id='st'></div></div>"
+    "<div class='st' id='st'></div>"
+    "<div class='term-box' id='tb'><div class='term-hdr'><span>Serial Monitor</span>"
+    "<div><button class='tbtn' id='pb' onclick='pause=!pause;this.textContent=pause?\"Lanjut\":\"Jeda\"'>Jeda</button>"
+    "<button class='tbtn' onclick='$(\"tm\").textContent=\"\"'>Bersihkan</button></div></div>"
+    "<div class='term' id='tm'></div></div></div>"
     "<script>"
     "const $=id=>document.getElementById(id);"
-    "let sel=null;"
+    "let sel=null,seq=0,pause=false;"
     "fetch('/info').then(r=>r.json()).then(d=>{"
     "$('pj').textContent=d.project;$('vr').textContent='v'+d.version;"
     "$('pt').textContent=d.partition;$('dt').textContent=d.date+' '+d.time;"
     "if(d.domain)$('dom').textContent=d.domain;});"
+    "function pollLog(){fetch('/logs?since='+seq).then(r=>r.json()).then(d=>{"
+    "if(!d.enabled)return;$('tb').style.display='block';seq=d.seq;"
+    "if(!pause&&d.data){const t=$('tm');t.textContent+=d.data;"
+    "if(t.textContent.length>12000)t.textContent=t.textContent.slice(-10000);"
+    "t.scrollTop=t.scrollHeight;}}).catch(()=>{});}"
+    "pollLog();setInterval(pollLog,500);"
     "function pick(f){if(!f)return;sel=f;$('btn').disabled=false;"
     "$('fn').textContent=f.name+' ('+(f.size/1024).toFixed(1)+' KB)';}"
     "$('f').onchange=e=>pick(e.target.files[0]);"
@@ -538,6 +568,141 @@ static const char s_index_html[] =
     "x.onerror=()=>{$('st').className='st err';$('st').textContent='Koneksi terputus';$('btn').disabled=false;};"
     "x.send(sel);}"
     "</script></body></html>";
+
+static int web_log_vprintf(const char *fmt, va_list args)
+{
+    int ret = 0;
+    if (s_orig_vprintf != NULL) {
+        va_list copy;
+        va_copy(copy, args);
+        ret = s_orig_vprintf(fmt, copy);
+        va_end(copy);
+    }
+
+    if (s_web_serial_enabled && s_log_buf != NULL) {
+        char tmp[256];
+        int len = vsnprintf(tmp, sizeof(tmp), fmt, args);
+        if (len > 0) {
+            if (len >= (int)sizeof(tmp)) {
+                len = (int)sizeof(tmp) - 1;
+            }
+            portENTER_CRITICAL(&s_log_mux);
+            bool in_ansi = false;
+            for (int i = 0; i < len; i++) {
+                char c = tmp[i];
+                if (c == '\x1b') {
+                    in_ansi = true;
+                    continue;
+                }
+                if (in_ansi) {
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                        in_ansi = false;
+                    }
+                    continue;
+                }
+                s_log_buf[s_log_seq % WEB_LOG_BUF_SIZE] = c;
+                s_log_seq++;
+            }
+            portEXIT_CRITICAL(&s_log_mux);
+        }
+    }
+    return ret;
+}
+
+esp_err_t ota_enable_web_serial(bool enable)
+{
+    if (enable) {
+        if (s_log_buf == NULL) {
+            s_log_buf = calloc(1, WEB_LOG_BUF_SIZE);
+            if (s_log_buf == NULL) {
+                return ESP_ERR_NO_MEM;
+            }
+        }
+        if (!s_web_serial_enabled) {
+            s_web_serial_enabled = true;
+            s_orig_vprintf = esp_log_set_vprintf(web_log_vprintf);
+        }
+    } else {
+        if (s_web_serial_enabled) {
+            s_web_serial_enabled = false;
+            if (s_orig_vprintf != NULL) {
+                esp_log_set_vprintf(s_orig_vprintf);
+                s_orig_vprintf = NULL;
+            }
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t http_get_logs_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    if (!s_web_serial_enabled || s_log_buf == NULL) {
+        return httpd_resp_sendstr(req, "{\"enabled\":false}");
+    }
+
+    uint32_t since = 0;
+    char q[32];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char val[16];
+        if (httpd_query_key_value(q, "since", val, sizeof(val)) == ESP_OK) {
+            since = (uint32_t)strtoul(val, NULL, 10);
+        }
+    }
+
+    /* Salin chunk log terbaru secara aman */
+    char *raw = malloc(1024);
+    if (raw == NULL) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+    }
+
+    portENTER_CRITICAL(&s_log_mux);
+    uint32_t cur_seq = s_log_seq;
+    if (since > cur_seq || (cur_seq - since) > WEB_LOG_BUF_SIZE) {
+        since = (cur_seq > WEB_LOG_BUF_SIZE) ? (cur_seq - WEB_LOG_BUF_SIZE) : 0;
+    }
+    uint32_t avail = cur_seq - since;
+    if (avail > 1024) {
+        avail = 1024;
+    }
+    for (uint32_t i = 0; i < avail; i++) {
+        raw[i] = s_log_buf[(since + i) % WEB_LOG_BUF_SIZE];
+    }
+    uint32_t next_seq = since + avail;
+    portEXIT_CRITICAL(&s_log_mux);
+
+    /* Escape JSON */
+    char *json = malloc(avail * 2 + 64);
+    if (json == NULL) {
+        free(raw);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+    }
+    int pos = sprintf(json, "{\"enabled\":true,\"seq\":%lu,\"data\":\"", (unsigned long)next_seq);
+    for (uint32_t i = 0; i < avail; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c == '"' || c == '\\') {
+            json[pos++] = '\\';
+            json[pos++] = (char)c;
+        } else if (c == '\n') {
+            json[pos++] = '\\';
+            json[pos++] = 'n';
+        } else if (c == '\r') {
+            /* skip */
+        } else if (c == '\t') {
+            json[pos++] = '\\';
+            json[pos++] = 't';
+        } else if (c >= 0x20) {
+            json[pos++] = (char)c;
+        }
+    }
+    strcpy(&json[pos], "\"}");
+    pos += 2;
+
+    free(raw);
+    esp_err_t err = httpd_resp_send(req, json, pos);
+    free(json);
+    return err;
+}
 
 static esp_err_t http_get_index_handler(httpd_req_t *req)
 {
@@ -693,10 +858,17 @@ esp_err_t ota_server_start(const ota_server_cfg_t *cfg, ota_handle_t *out_srv)
         .handler = http_post_ota_handler,
         .user_ctx = ctx,
     };
+    httpd_uri_t uri_logs = {
+        .uri = "/logs",
+        .method = HTTP_GET,
+        .handler = http_get_logs_handler,
+        .user_ctx = ctx,
+    };
 
     httpd_register_uri_handler(ctx->httpd, &uri_index);
     httpd_register_uri_handler(ctx->httpd, &uri_info);
     httpd_register_uri_handler(ctx->httpd, &uri_ota);
+    httpd_register_uri_handler(ctx->httpd, &uri_logs);
 
     if (cfg->domain != NULL && cfg->domain[0] != '\0') {
         if (ota_start_domain(cfg->domain) == ESP_OK) {
